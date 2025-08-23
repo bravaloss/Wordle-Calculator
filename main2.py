@@ -5,6 +5,69 @@ from PIL import Image
 import requests
 from collections import Counter
 import time
+import threading
+from pynput import keyboard
+
+class WordleKeyLogger:
+    def __init__(self):
+        self.current_word = ""
+        self.words_played = []
+        self.listener = None
+        self.monitoring = False
+        
+    def start_monitoring(self):
+        """Start keyboard monitoring"""
+        self.monitoring = True
+        self.listener = keyboard.Listener(on_press=self.on_key_press)
+        self.listener.start()
+        print("Keyboard monitoring started. Type your Wordle words and press Enter.")
+    
+    def stop_monitoring(self):
+        """Stop keyboard monitoring"""
+        self.monitoring = False
+        if self.listener:
+            self.listener.stop()
+        print("Keyboard monitoring stopped.")
+    
+    def on_key_press(self, key):
+        """Handle key press events"""
+        if not self.monitoring:
+            return
+            
+        try:
+            # Handle letter keys
+            if hasattr(key, 'char') and key.char and key.char.isalpha():
+                if len(self.current_word) < 5:
+                    self.current_word += key.char.upper()
+                    print(f"Current word: {self.current_word}")
+            
+            # Handle backspace
+            elif key == keyboard.Key.backspace:
+                if self.current_word:
+                    self.current_word = self.current_word[:-1]
+                    print(f"Current word: {self.current_word}")
+            
+            # Handle enter
+            elif key == keyboard.Key.enter:
+                if len(self.current_word) == 5:
+                    self.words_played.append(self.current_word)
+                    print(f"Word completed: {self.current_word}")
+                    self.current_word = ""
+                elif self.current_word:
+                    print(f"Word too short: {self.current_word} (need 5 letters)")
+                    
+        except AttributeError:
+            # Special keys without char attribute
+            pass
+    
+    def get_last_word(self):
+        """Get the most recently played word"""
+        return self.words_played[-1] if self.words_played else None
+    
+    def clear_words(self):
+        """Clear all recorded words"""
+        self.words_played = []
+        self.current_word = ""
 
 class WordleSolver:
     def __init__(self):
@@ -27,6 +90,9 @@ class WordleSolver:
         
         # Grid region will be set by coordinate finder
         self.grid_region = None
+        
+        # Keyboard logger
+        self.key_logger = WordleKeyLogger()
         
     def load_word_list(self):
         """Load a comprehensive 5-letter word list"""
@@ -111,8 +177,6 @@ class WordleSolver:
             'width': 660,
             'height': 798
         }
-        print(f"DEBUG - self.grid_region = {self.grid_region}")
-        print(f"DEBUG - Using working coordinates: {working_coordinates}")
         return working_coordinates
     
     def detect_tile_color(self, tile_image):
@@ -237,8 +301,15 @@ class WordleSolver:
             score = sum(letter_freq[letter] for letter in set(word))
             word_scores[word] = score
         
-        # Return word with highest score
-        best_word = max(word_scores, key=word_scores.get)
+        # Get top 3 words instead of just the best one
+        sorted_words = sorted(word_scores.items(), key=lambda x: x[1], reverse=True)
+        top_words = [word for word, score in sorted_words[:3]]
+        
+        # Randomly choose from top 3
+        import random
+        best_word = random.choice(top_words)
+        
+        print(f"Top candidates: {[word for word, score in sorted_words[:5]]}")
         return best_word
     
     def check_if_won(self, game_state):
@@ -264,15 +335,9 @@ class WordleSolver:
         
         print("Finding Wordle grid...")
         grid_region = self.find_wordle_grid(screenshot)
-        print(f"DEBUG - Using grid region: {grid_region}")
         
         print("Reading game state...")
         game_state = self.read_game_state(screenshot, grid_region)
-        
-        # DEBUG: Print the actual game state
-        print("DEBUG - Actual game state:")
-        for i, row in enumerate(game_state):
-            print(f"  Row {i}: {row}")
         
         # Check if won
         if self.check_if_won(game_state):
@@ -281,19 +346,23 @@ class WordleSolver:
         
         # Find completed rows
         completed_rows = self.get_completed_rows(game_state)
-        print(f"DEBUG - Completed rows found: {completed_rows}")
         
         if not completed_rows:
             print("No completed rows found. Play the suggested word first!")
         else:
             print(f"Found {len(completed_rows)} completed row(s)")
             
-            # Process each completed row
+            # Process each completed row with keyboard data
             for row_num in completed_rows:
                 print(f"\nProcessing row {row_num}: {game_state[row_num]}")
                 
-                # Ask for the word that was played
-                word = input(f"What word did you play in row {row_num}? ").upper().strip()
+                # Try to get word from keyboard logger
+                if len(self.key_logger.words_played) > row_num:
+                    word = self.key_logger.words_played[row_num]
+                    print(f"Auto-detected word: {word}")
+                else:
+                    # Fallback to manual input
+                    word = input(f"What word did you play in row {row_num}? ").upper().strip()
                 
                 if len(word) == 5:
                     print(f"Updating constraints with '{word}' and colors {game_state[row_num]}")
@@ -319,40 +388,48 @@ class WordleSolver:
     
     def solve_continuously(self):
         """Keep solving until the Wordle is complete"""
-        print("Starting continuous Wordle solver!")
+        print("Starting continuous Wordle solver with keyboard monitoring!")
         print("Make sure Wordle is visible on your screen.")
-        print("I'll keep suggesting words until you win!")
+        print("I'll monitor your typing and suggest words until you win!")
+        
+        # Start keyboard monitoring
+        self.key_logger.start_monitoring()
         
         attempts = 0
         max_attempts = 6
         
-        while attempts < max_attempts:
-            print(f"\n{'='*20} ATTEMPT {attempts + 1} {'='*20}")
+        try:
+            while attempts < max_attempts:
+                print(f"\n{'='*20} ATTEMPT {attempts + 1} {'='*20}")
+                
+                result = self.solve_step()
+                
+                if result == "WON":
+                    print(f"Solved in {attempts + 1} attempts!")
+                    break
+                elif result is None:
+                    print("Error occurred. Stopping.")
+                    break
+                else:
+                    print(f"\nPlay '{result}' in Wordle, then press Enter to continue...")
+                    input("Press Enter after you've played the word...")
+                    attempts += 1
             
-            result = self.solve_step()
+            if attempts >= max_attempts:
+                print("Reached maximum attempts. Better luck next time!")
             
-            if result == "WON":
-                print(f"Solved in {attempts + 1} attempts!")
-                break
-            elif result is None:
-                print("Error occurred. Stopping.")
-                break
-            else:
-                print(f"\nPlay '{result}' in Wordle, then press Enter to continue...")
-                input("Press Enter after you've played the word...")
-                attempts += 1
-        
-        if attempts >= max_attempts:
-            print("Reached maximum attempts. Better luck next time!")
-        
-        print("\nGame session complete!")
+            print("\nGame session complete!")
+            
+        finally:
+            # Always stop keyboard monitoring
+            self.key_logger.stop_monitoring()
 
 # Example usage
 def main():
     solver = WordleSolver()
     
-    print("Wordle Solver")
-    print("=" * 40)
+    print("Wordle Solver with Keyboard Monitoring")
+    print("=" * 45)
     
     # Ask if user wants to detect coordinates or use defaults
     print("Choose coordinate setup:")
@@ -391,7 +468,7 @@ def main():
     
     print("\nChoose mode:")
     print("1. Single step (analyze current state once)")
-    print("2. Continuous solving (keep going until solved)")
+    print("2. Continuous solving with keyboard monitoring")
     
     choice = input("Enter choice (1 or 2): ").strip()
     
