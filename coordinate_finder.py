@@ -1,0 +1,312 @@
+import pyautogui
+import cv2
+import numpy as np
+from PIL import Image
+import requests
+from collections import Counter
+import time
+
+class WordleSolver:
+    def __init__(self):
+        # Load word list
+        self.possible_words = self.load_word_list()
+        self.current_constraints = {
+            'green': {},  # position: letter
+            'yellow': set(),  # letters that are in word but wrong position
+            'gray': set(),  # letters not in word
+            'yellow_positions': {}  # letter: set of positions it can't be in
+        }
+        
+        # Wordle color definitions (RGB values) - calibrated for your screen
+        self.colors = {
+            'green': (94, 125, 85),    # Correct position
+            'yellow': (181, 159, 59),  # Wrong position (keep original for now)
+            'gray': (69, 69, 71),      # Not in word
+            'empty': (21, 21, 22)      # Empty tile
+        }
+        
+    def load_word_list(self):
+        """Load a comprehensive 5-letter word list"""
+        try:
+            # Try to get official Wordle words (you can replace this URL)
+            response = requests.get('https://gist.githubusercontent.com/cfreshman/a03ef2cba789d8cf00c08f767e0fad7b/raw/5d752e5f0702da315298a6bb5a771586d6ff445c/wordle-answers-alphabetical.txt')
+            words = response.text.strip().split('\n')
+            return [word.upper() for word in words if len(word) == 5]
+        except:
+            # Fallback to a smaller hardcoded list
+            return ['SLATE', 'AROSE', 'AUDIO', 'ADIEU', 'HOUSE', 'MONEY', 'LIGHT', 'WORLD', 'GREAT']
+    
+    def take_screenshot(self, region=None):
+        """Take a screenshot of the screen or specific region"""
+        screenshot = pyautogui.screenshot(region=region)
+        return cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
+    
+    def find_wordle_grid(self, screenshot):
+        """Find the Wordle grid in the screenshot"""
+        # This is a simplified version - you'll need to adjust based on your screen
+        # For now, let's assume you manually define the grid region
+        # You can use pyautogui.displayMousePosition() to find coordinates
+        
+        # Your actual Wordle grid coordinates
+        grid_region = {
+            'left': 1176,
+            'top': 442,
+            'width': 552,
+            'height': 666
+        }
+        
+        return grid_region
+    
+    def detect_tile_color(self, tile_image):
+        """Detect the color of a single tile"""
+        # Get the average color of the tile
+        avg_color = np.mean(tile_image, axis=(0, 1))
+        
+        # Find the closest match to our known colors
+        min_distance = float('inf')
+        detected_color = 'empty'
+        
+        for color_name, color_rgb in self.colors.items():
+            # Calculate Euclidean distance in RGB space
+            distance = np.sqrt(sum((avg_color[i] - color_rgb[2-i])**2 for i in range(3)))
+            if distance < min_distance:
+                min_distance = distance
+                detected_color = color_name
+                
+        return detected_color
+    
+    def read_game_state(self, screenshot, grid_region):
+        """Read the current state of the Wordle game"""
+        # Extract grid from screenshot
+        grid = screenshot[grid_region['top']:grid_region['top']+grid_region['height'],
+                         grid_region['left']:grid_region['left']+grid_region['width']]
+        
+        # Divide into 6 rows and 5 columns
+        rows, cols = 6, 5
+        tile_height = grid_region['height'] // rows
+        tile_width = grid_region['width'] // cols
+        
+        game_state = []
+        
+        for row in range(rows):
+            row_state = []
+            for col in range(cols):
+                # Extract individual tile
+                y1 = row * tile_height
+                y2 = (row + 1) * tile_height
+                x1 = col * tile_width
+                x2 = (col + 1) * tile_width
+                
+                tile = grid[y1:y2, x1:x2]
+                color = self.detect_tile_color(tile)
+                row_state.append(color)
+            
+            game_state.append(row_state)
+            
+        return game_state
+    
+    def update_constraints(self, word, colors):
+        """Update word constraints based on feedback"""
+        word = word.upper()
+        
+        for i, (letter, color) in enumerate(zip(word, colors)):
+            if color == 'green':
+                self.current_constraints['green'][i] = letter
+            elif color == 'yellow':
+                self.current_constraints['yellow'].add(letter)
+                if letter not in self.current_constraints['yellow_positions']:
+                    self.current_constraints['yellow_positions'][letter] = set()
+                self.current_constraints['yellow_positions'][letter].add(i)
+            elif color == 'gray':
+                self.current_constraints['gray'].add(letter)
+    
+    def is_word_valid(self, word):
+        """Check if a word satisfies all current constraints"""
+        word = word.upper()
+        
+        # Check gray letters (not in word)
+        if any(letter in word for letter in self.current_constraints['gray']):
+            return False
+        
+        # Check green letters (correct position)
+        for pos, letter in self.current_constraints['green'].items():
+            if word[pos] != letter:
+                return False
+        
+        # Check yellow letters (in word but wrong position)
+        for letter in self.current_constraints['yellow']:
+            if letter not in word:
+                return False
+            
+            # Check that yellow letters aren't in their known wrong positions
+            if letter in self.current_constraints['yellow_positions']:
+                wrong_positions = self.current_constraints['yellow_positions'][letter]
+                for pos in wrong_positions:
+                    if word[pos] == letter:
+                        return False
+        
+        return True
+    
+    def get_possible_words(self):
+        """Get all words that satisfy current constraints"""
+        return [word for word in self.possible_words if self.is_word_valid(word)]
+    
+    def calculate_letter_frequencies(self, words):
+        """Calculate letter frequency for remaining possible words"""
+        freq = Counter()
+        for word in words:
+            for letter in set(word):  # Count each letter once per word
+                freq[letter] += 1
+        return freq
+    
+    def suggest_best_word(self, possible_words=None):
+        """Suggest the best next word based on letter frequencies"""
+        if possible_words is None:
+            possible_words = self.get_possible_words()
+        
+        if len(possible_words) <= 2:
+            return possible_words[0] if possible_words else None
+        
+        # Calculate letter frequencies
+        letter_freq = self.calculate_letter_frequencies(possible_words)
+        
+        # Score each word based on unique letter frequencies
+        word_scores = {}
+        for word in possible_words:
+            score = sum(letter_freq[letter] for letter in set(word))
+            word_scores[word] = score
+        
+        # Return word with highest score
+        best_word = max(word_scores, key=word_scores.get)
+        return best_word
+    
+    def check_if_won(self, game_state):
+        """Check if the game has been won (any row is all green)"""
+        for row in game_state:
+            if all(color == 'green' for color in row):
+                return True
+        return False
+    
+    def get_completed_rows(self, game_state):
+        """Get all completed rows that we haven't processed yet"""
+        completed_rows = []
+        for i, row in enumerate(game_state):
+            if all(color != 'empty' for color in row):
+                completed_rows.append(i)
+        return completed_rows
+    
+    def solve_step(self):
+        """Execute one step of the solving process"""
+        print("\n" + "="*50)
+        print("Taking screenshot...")
+        screenshot = self.take_screenshot()
+        
+        print("Finding Wordle grid...")
+        grid_region = self.find_wordle_grid(screenshot)
+        
+        print("Reading game state...")
+        game_state = self.read_game_state(screenshot, grid_region)
+        
+        # Check if won
+        if self.check_if_won(game_state):
+            print("🎉 WORDLE SOLVED! Congratulations!")
+            return "WON"
+        
+        # Find completed rows
+        completed_rows = self.get_completed_rows(game_state)
+        
+        if not completed_rows:
+            print("No completed rows found. Play the suggested word first!")
+        else:
+            print(f"Found {len(completed_rows)} completed row(s)")
+            
+            # Process each completed row
+            for row_num in completed_rows:
+                print(f"\nProcessing row {row_num}: {game_state[row_num]}")
+                
+                # Ask for the word that was played
+                word = input(f"What word did you play in row {row_num}? ").upper().strip()
+                
+                if len(word) == 5:
+                    print(f"Updating constraints with '{word}' and colors {game_state[row_num]}")
+                    self.update_constraints(word, game_state[row_num])
+                else:
+                    print("Invalid word length! Skipping this row.")
+        
+        # Calculate and suggest next word
+        print("\nCalculating possible words...")
+        possible_words = self.get_possible_words()
+        print(f"Possible words remaining: {len(possible_words)}")
+        
+        if len(possible_words) <= 10:
+            print(f"Remaining words: {possible_words}")
+        
+        if possible_words:
+            suggested_word = self.suggest_best_word(possible_words)
+            print(f"\n🎯 NEXT WORD TO PLAY: {suggested_word}")
+            return suggested_word
+        else:
+            print("❌ No possible words found! Something went wrong.")
+            return None
+    
+    def solve_continuously(self):
+        """Keep solving until the Wordle is complete"""
+        print("🚀 Starting continuous Wordle solver!")
+        print("Make sure Wordle is visible on your screen.")
+        print("I'll keep suggesting words until you win!")
+        
+        attempts = 0
+        max_attempts = 6
+        
+        while attempts < max_attempts:
+            print(f"\n{'='*20} ATTEMPT {attempts + 1} {'='*20}")
+            
+            result = self.solve_step()
+            
+            if result == "WON":
+                print(f"🏆 Solved in {attempts + 1} attempts!")
+                break
+            elif result is None:
+                print("❌ Error occurred. Stopping.")
+                break
+            else:
+                print(f"\n⏳ Play '{result}' in Wordle, then press Enter to continue...")
+                input("Press Enter after you've played the word...")
+                attempts += 1
+        
+        if attempts >= max_attempts:
+            print("😔 Reached maximum attempts. Better luck next time!")
+        
+        print("\n🎮 Game session complete!")
+
+# Example usage
+def main():
+    solver = WordleSolver()
+    
+    print("🎯 Wordle Continuous Solver")
+    print("=" * 40)
+    print("This will help you solve Wordle step by step!")
+    print("Make sure Wordle is visible on your screen.")
+    
+    # Choose mode
+    print("\nChoose mode:")
+    print("1. Single step (analyze current state once)")
+    print("2. Continuous solving (keep going until solved)")
+    
+    choice = input("Enter choice (1 or 2): ").strip()
+    
+    if choice == "2":
+        solver.solve_continuously()
+    else:
+        print("\nSingle step mode...")
+        time.sleep(2)
+        try:
+            suggested_word = solver.solve_step()
+            if suggested_word and suggested_word != "WON":
+                print(f"\n🎯 Play this word: {suggested_word}")
+        except Exception as e:
+            print(f"Error: {e}")
+            print("You may need to adjust the grid coordinates or install required packages")
+
+if __name__ == "__main__":
+    main()

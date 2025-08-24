@@ -93,18 +93,24 @@ class WordleSolver:
         
         # Keyboard logger
         self.key_logger = WordleKeyLogger()
-        
+
     def load_word_list(self):
-        """Load a comprehensive 5-letter word list"""
+
+        """Load 5-letter words from Tab Atkins' word list."""
         try:
-            # Try to get official Wordle words (you can replace this URL)
-            response = requests.get('https://gist.githubusercontent.com/cfreshman/a03ef2cba789d8cf00c08f767e0fad7b/raw/5d752e5f0702da315298a6bb5a771586d6ff445c/wordle-answers-alphabetical.txt')
-            words = response.text.strip().split('\n')
-            return [word.upper() for word in words if len(word) == 5]
-        except:
-            # Fallback to a smaller hardcoded list
+
+            url = "https://raw.githubusercontent.com/tabatkins/wordle-list/main/words"
+            resp = requests.get(url, timeout=8)
+            resp.raise_for_status()
+            # The file is whitespace-separated; split() handles spaces/newlines/tabs.
+            words = [w.upper() for w in resp.text.split() if len(w) == 5 and w.isalpha()]
+            # Dedupe just in case
+            return sorted(set(words))
+        except Exception:
+
+            # Fallback to your existing tiny list if network fails
             return ['SLATE', 'AROSE', 'AUDIO', 'ADIEU', 'HOUSE', 'MONEY', 'LIGHT', 'WORLD', 'GREAT']
-    
+
     def find_coordinates(self):
         """Interactive coordinate finder with scaling detection"""
         print("Coordinate Finder for Wordle Grid")
@@ -229,21 +235,39 @@ class WordleSolver:
             game_state.append(row_state)
             
         return game_state
-    
+
+
     def update_constraints(self, word, colors):
-        """Update word constraints based on feedback"""
+        """Update word constraints based on feedback - simplified fix"""
         word = word.upper()
-        
+
+        # Track which letters appear and their results
+        letter_results = {}
         for i, (letter, color) in enumerate(zip(word, colors)):
-            if color == 'green':
-                self.current_constraints['green'][i] = letter
-            elif color == 'yellow':
-                self.current_constraints['yellow'].add(letter)
-                if letter not in self.current_constraints['yellow_positions']:
-                    self.current_constraints['yellow_positions'][letter] = set()
-                self.current_constraints['yellow_positions'][letter].add(i)
-            elif color == 'gray':
+            if letter not in letter_results:
+                letter_results[letter] = []
+            letter_results[letter].append((i, color))
+
+        # Process each letter's results
+        for letter, results in letter_results.items():
+            has_green = any(color == 'green' for pos, color in results)
+            has_yellow = any(color == 'yellow' for pos, color in results)
+
+            # Process each position
+            for pos, color in results:
+                if color == 'green':
+                    self.current_constraints['green'][pos] = letter
+                elif color == 'yellow':
+                    self.current_constraints['yellow'].add(letter)
+                    if letter not in self.current_constraints['yellow_positions']:
+                        self.current_constraints['yellow_positions'][letter] = set()
+                    self.current_constraints['yellow_positions'][letter].add(pos)
+
+            # Only mark as gray if letter has NO green or yellow instances
+            if not has_green and not has_yellow:
                 self.current_constraints['gray'].add(letter)
+
+    
     
     def is_word_valid(self, word):
         """Check if a word satisfies all current constraints"""
@@ -285,32 +309,18 @@ class WordleSolver:
         return freq
     
     def suggest_best_word(self, possible_words=None):
-        """Suggest the best next word based on letter frequencies"""
+
+        """Suggest a random word from possible words"""
+
         if possible_words is None:
             possible_words = self.get_possible_words()
-        
-        if len(possible_words) <= 2:
-            return possible_words[0] if possible_words else None
-        
-        # Calculate letter frequencies
-        letter_freq = self.calculate_letter_frequencies(possible_words)
-        
-        # Score each word based on unique letter frequencies
-        word_scores = {}
-        for word in possible_words:
-            score = sum(letter_freq[letter] for letter in set(word))
-            word_scores[word] = score
-        
-        # Get top 3 words instead of just the best one
-        sorted_words = sorted(word_scores.items(), key=lambda x: x[1], reverse=True)
-        top_words = [word for word, score in sorted_words[:3]]
-        
-        # Randomly choose from top 3
+
+        if not possible_words:
+            return None
+
+        # Just pick a random word from all possibilities
         import random
-        best_word = random.choice(top_words)
-        
-        print(f"Top candidates: {[word for word, score in sorted_words[:5]]}")
-        return best_word
+        return random.choice(possible_words) 
     
     def check_if_won(self, game_state):
         """Check if the game has been won (any row is all green)"""
