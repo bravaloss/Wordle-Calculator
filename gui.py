@@ -5,64 +5,143 @@ import sys
 from PyQt5.QtCore import pyqtSignal, QTimer, Qt
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QPushButton,
-    QLabel, QTextEdit, QHBoxLayout, QMessageBox
+    QLabel, QTextEdit, QHBoxLayout, QMessageBox, QFrame,
+    QInputDialog
 )
-from PyQt5.QtGui import QFont
+from PyQt5.QtGui import QFont, QColor, QPalette
 import pyautogui
 import cv2
 import numpy as np
 import datetime
 
-# Use the solver from main2 (UNTOUCHED color detection)
 try:
     from main2 import WordleSolver
 except ImportError:
     from keyboard_wordle_solver import WordleSolver
 
 
+# ─── Wordle's actual color palette ───
+C = {
+    "bg":        "#121213",
+    "surface":   "#1a1a1b",
+    "border":    "#3a3a3c",
+    "tile_bg":   "#272729",
+    "green":     "#538d4e",
+    "yellow":    "#b59f3b",
+    "text":      "#d7dadc",
+    "text_sub":  "#818384",
+    "white":     "#ffffff",
+    "error":     "#c23616",
+}
+
+FONT = "Segoe UI"
+MONO = "Consolas"
+
+STYLESHEET = f"""
+    QWidget {{
+        background-color: {C['bg']};
+        color: {C['text']};
+        font-family: '{FONT}', sans-serif;
+        font-size: 13px;
+    }}
+    QLabel {{
+        background: transparent;
+        border: none;
+    }}
+    QPushButton {{
+        background-color: {C['surface']};
+        color: {C['text']};
+        border: 1px solid {C['border']};
+        border-radius: 4px;
+        padding: 8px 16px;
+        font-size: 13px;
+        font-weight: 500;
+    }}
+    QPushButton:hover {{
+        background-color: {C['border']};
+    }}
+    QPushButton:pressed {{
+        background-color: {C['tile_bg']};
+    }}
+    QPushButton:disabled {{
+        color: {C['text_sub']};
+        border-color: {C['surface']};
+    }}
+    QPushButton#primary {{
+        background-color: {C['green']};
+        color: {C['white']};
+        border: none;
+        font-weight: 600;
+    }}
+    QPushButton#primary:hover {{
+        background-color: #5a9a54;
+    }}
+    QTextEdit {{
+        background-color: {C['tile_bg']};
+        color: {C['text']};
+        border: 1px solid {C['border']};
+        border-radius: 4px;
+        padding: 6px;
+        font-family: '{MONO}', monospace;
+        font-size: 13px;
+        selection-background-color: {C['green']};
+    }}
+"""
+
+
 class CoordinateSelector(QWidget):
-    """Pick grid bounds by capturing TOP-LEFT and BOTTOM-RIGHT (logical coords).
-       WordleGUI will do the scaling + preview like main2."""
-    coordinates_selected = pyqtSignal(tuple)  # ((x1,y1), (x2,y2)) in logical screen coords
+    coordinates_selected = pyqtSignal(tuple)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Select Grid Corners - SPACE to capture")
-        self.setGeometry(100, 100, 520, 240)
+        self.setWindowTitle("Select Grid Corners")
+        self.setFixedSize(460, 230)
+        self.setStyleSheet(STYLESHEET)
 
         layout = QVBoxLayout()
-        self.instruction_label = QLabel("Step 1: Move to TOP-LEFT of first tile, press SPACE")
-        self.instruction_label.setFont(QFont("Arial", 12))
+        layout.setSpacing(12)
+        layout.setContentsMargins(20, 20, 20, 20)
+
+        self.instruction_label = QLabel("Step 1: Move cursor to top-left of first tile")
+        self.instruction_label.setFont(QFont(FONT, 12, QFont.Bold))
+        self.instruction_label.setStyleSheet(f"color: {C['white']};")
         layout.addWidget(self.instruction_label)
 
-        self.position_label = QLabel("Mouse position: (0, 0)")
-        self.position_label.setFont(QFont("Arial", 11))
+        self.position_label = QLabel("Cursor: (0, 0)")
+        self.position_label.setFont(QFont(MONO, 11))
+        self.position_label.setStyleSheet(f"color: {C['text_sub']};")
         layout.addWidget(self.position_label)
 
-        self.shortcut_label = QLabel("Press SPACE to capture position")
-        self.shortcut_label.setFont(QFont("Arial", 14, QFont.Bold))
-        self.shortcut_label.setStyleSheet(
-            "color: green; padding: 10px; background:#f0f0f0; border:2px solid green; border-radius:6px;"
-        )
+        self.shortcut_label = QLabel("Press SPACE to capture")
+        self.shortcut_label.setFont(QFont(FONT, 13, QFont.Bold))
+        self.shortcut_label.setAlignment(Qt.AlignCenter)
+        self.shortcut_label.setStyleSheet(f"""
+            color: {C['green']};
+            padding: 12px;
+            background: {C['surface']};
+            border: 2px solid {C['green']};
+            border-radius: 4px;
+        """)
         layout.addWidget(self.shortcut_label)
 
-        self.capture_btn = QPushButton("Or Click Here to Capture")
+        btn_row = QHBoxLayout()
+        self.capture_btn = QPushButton("Capture")
+        self.capture_btn.setObjectName("primary")
         self.capture_btn.clicked.connect(self.capture_position)
-        layout.addWidget(self.capture_btn)
+        btn_row.addWidget(self.capture_btn)
 
-        self.cancel_btn = QPushButton("Cancel (ESC)")
+        self.cancel_btn = QPushButton("Cancel")
         self.cancel_btn.clicked.connect(self.close)
-        layout.addWidget(self.cancel_btn)
+        btn_row.addWidget(self.cancel_btn)
+        layout.addLayout(btn_row)
 
         self.setLayout(layout)
-
-        self.positions = []  # store RAW LOGICAL positions; scaling handled later
+        self.positions = []
         self.current_step = 0
 
         self.mouse_timer = QTimer()
         self.mouse_timer.timeout.connect(self.update_mouse_position)
-        self.mouse_timer.start(100)
-
+        self.mouse_timer.start(80)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setFocus()
 
@@ -70,11 +149,11 @@ class CoordinateSelector(QWidget):
         try:
             x, y = pyautogui.position()
             if x is None or y is None or str(x) == 'nan' or str(y) == 'nan':
-                self.position_label.setText("Mouse position: (detecting...)")
+                self.position_label.setText("Cursor: (detecting...)")
                 return
-            self.position_label.setText(f"Mouse position: ({int(float(x))}, {int(float(y))})")
-        except Exception as e:
-            self.position_label.setText(f"Mouse: (error - {str(e)[:20]})")
+            self.position_label.setText(f"Cursor: ({int(float(x))}, {int(float(y))})")
+        except Exception:
+            self.position_label.setText("Cursor: error")
 
     def capture_position(self):
         try:
@@ -85,17 +164,18 @@ class CoordinateSelector(QWidget):
 
             if self.current_step == 0:
                 self.current_step = 1
-                self.instruction_label.setText("Step 2: Move to BOTTOM-RIGHT of last tile, press SPACE")
-                self.capture_btn.setText("Or Click Here to Capture Final Position")
-                self.shortcut_label.setText("Press SPACE to capture final position")
-                self.shortcut_label.setStyleSheet(
-                    "color: blue; padding:10px; background:#f0f0f0; border:2px solid blue; border-radius:6px;"
-                )
+                self.instruction_label.setText("Step 2: Move cursor to bottom-right of last tile")
+                self.shortcut_label.setText("Press SPACE to finish")
+                self.shortcut_label.setStyleSheet(f"""
+                    color: {C['yellow']};
+                    padding: 12px;
+                    background: {C['surface']};
+                    border: 2px solid {C['yellow']};
+                    border-radius: 4px;
+                """)
             else:
-                # Emit RAW logical points; GUI will scale + preview like main2
                 self.coordinates_selected.emit((self.positions[0], self.positions[1]))
                 self.close()
-
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to capture position: {e}")
 
@@ -118,116 +198,164 @@ class WordleGUI(QWidget):
         self.solver = WordleSolver()
         self.processed_rows = set()
 
-        # default to your known-good region (you can override via Set Grid Coordinates)
         self.solver.grid_region = {
-            'left': 1120,
-            'top': 588,
-            'width': 660,
-            'height': 798
+            'left': 1640,
+            'top': 386,
+            'width': 582,
+            'height': 698
         }
 
         self.coordinate_selector = None
         self.init_ui()
 
-        # periodic updater
         self.timer = QTimer()
         self.timer.timeout.connect(self.update_game_state)
 
-    # ---- emoji legend ----
     @staticmethod
     def legend():
-        # Wordle-style
         return {
-            'green': '🟩',
+            'green':  '🟩',
             'yellow': '🟨',
-            'gray': '⬛',
-            'empty': '⬜'
+            'gray':   '⬛',
+            'empty':  '⬜'
         }
 
     def color_row_to_emoji(self, row_colors):
         lg = self.legend()
         return ' '.join(lg.get(c, '❓') for c in row_colors)
 
-    def init_ui(self):
-        self.setWindowTitle("Wordle Solver - Made by Ben :)")
-        self.setGeometry(200, 200, 640, 540)
+    def _sep(self):
+        line = QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet(f"background-color: {C['border']};")
+        return line
 
-        layout = QVBoxLayout()
+    def init_ui(self):
+        self.setWindowTitle("Wordle Solver")
+        self.setMinimumSize(680, 600)
+        self.resize(720, 640)
+        self.setStyleSheet(STYLESHEET)
+
+        root = QVBoxLayout()
+        root.setContentsMargins(24, 20, 24, 20)
+        root.setSpacing(0)
 
         # Title
         title = QLabel("Wordle Solver")
-        title.setFont(QFont("Arial", 16, QFont.Bold))
-        layout.addWidget(title)
+        title.setFont(QFont(FONT, 20, QFont.Bold))
+        title.setStyleSheet(f"color: {C['white']};")
+        root.addWidget(title)
 
-        # coords row
-        coord_layout = QHBoxLayout()
-        self.coord_btn = QPushButton("Set Grid Coordinates")
+        credit = QLabel("by Ben")
+        credit.setFont(QFont(FONT, 11))
+        credit.setStyleSheet(f"color: {C['text_sub']};")
+        root.addWidget(credit)
+        root.addSpacing(12)
+        root.addWidget(self._sep())
+        root.addSpacing(14)
+
+        # Grid coordinates
+        coord_row = QHBoxLayout()
+        coord_row.setSpacing(8)
+        self.coord_btn = QPushButton("Set Grid")
         self.coord_btn.clicked.connect(self.set_coordinates)
-        self.preview_btn = QPushButton("Preview Grid (Red Box)")
+        coord_row.addWidget(self.coord_btn)
+
+        self.preview_btn = QPushButton("Preview")
         self.preview_btn.clicked.connect(self.save_grid_preview)
-        self.coord_status = QLabel("Using default coordinates")
-        coord_layout.addWidget(self.coord_btn)
-        coord_layout.addWidget(self.preview_btn)
-        coord_layout.addWidget(self.coord_status)
-        layout.addLayout(coord_layout)
+        coord_row.addWidget(self.preview_btn)
 
-        # controls
-        buttons = QHBoxLayout()
-        self.analyze_btn = QPushButton("Analyze Current Game")
-        self.start_monitoring_btn = QPushButton("Start Auto-Monitoring")
-        self.stop_btn = QPushButton("Stop")
-        self.clear_btn = QPushButton("Clear History")
+        self.coord_status = QLabel("1640, 386 — 582 x 698")
+        self.coord_status.setFont(QFont(MONO, 11))
+        self.coord_status.setStyleSheet(f"color: {C['text_sub']}; padding-left: 8px;")
+        coord_row.addWidget(self.coord_status)
+        coord_row.addStretch()
+        root.addLayout(coord_row)
+        root.addSpacing(14)
 
+        # Controls
+        ctrl_row = QHBoxLayout()
+        ctrl_row.setSpacing(8)
+
+        self.analyze_btn = QPushButton("Analyze")
+        self.analyze_btn.setObjectName("primary")
         self.analyze_btn.clicked.connect(self.analyze_once)
+        ctrl_row.addWidget(self.analyze_btn)
+
+        self.start_monitoring_btn = QPushButton("Auto-Monitor")
         self.start_monitoring_btn.clicked.connect(self.start_monitoring)
+        ctrl_row.addWidget(self.start_monitoring_btn)
+
+        self.stop_btn = QPushButton("Stop")
         self.stop_btn.clicked.connect(self.stop_monitoring)
-        self.clear_btn.clicked.connect(self.clear_history)
         self.stop_btn.setEnabled(False)
+        ctrl_row.addWidget(self.stop_btn)
 
-        buttons.addWidget(self.analyze_btn)
-        buttons.addWidget(self.start_monitoring_btn)
-        buttons.addWidget(self.stop_btn)
-        buttons.addWidget(self.clear_btn)
-        layout.addLayout(buttons)
+        self.clear_btn = QPushButton("Clear")
+        self.clear_btn.clicked.connect(self.clear_history)
+        ctrl_row.addWidget(self.clear_btn)
 
-        # status + suggestion
-        self.status_label = QLabel("Ready. Click 'Analyze Current Game'.")
-        layout.addWidget(self.status_label)
+        root.addLayout(ctrl_row)
+        root.addSpacing(16)
 
-        self.next_word_label = QLabel("Next word: ---")
-        self.next_word_label.setFont(QFont("Arial", 14, QFont.Bold))
-        layout.addWidget(self.next_word_label)
+        # Suggestion
+        self.next_word_label = QLabel("---")
+        self.next_word_label.setFont(QFont(MONO, 32, QFont.Bold))
+        self.next_word_label.setStyleSheet(f"color: {C['green']}; letter-spacing: 10px;")
+        root.addWidget(self.next_word_label)
 
-        # state + possible words
-        game_state_layout = QHBoxLayout()
+        self.status_label = QLabel("Ready — click Analyze to start")
+        self.status_label.setFont(QFont(FONT, 11))
+        self.status_label.setStyleSheet(f"color: {C['text_sub']};")
+        root.addWidget(self.status_label)
+        root.addSpacing(14)
+        root.addWidget(self._sep())
+        root.addSpacing(14)
 
-        state_layout = QVBoxLayout()
-        state_layout.addWidget(QLabel("Current Game State:"))
+        # Game state + Possible words
+        panels = QHBoxLayout()
+        panels.setSpacing(12)
+
+        left_col = QVBoxLayout()
+        left_col.setSpacing(4)
+        lbl1 = QLabel("Game State")
+        lbl1.setFont(QFont(FONT, 10, QFont.Bold))
+        lbl1.setStyleSheet(f"color: {C['text_sub']};")
+        left_col.addWidget(lbl1)
         self.game_state_box = QTextEdit()
         self.game_state_box.setReadOnly(True)
-        self.game_state_box.setMaximumHeight(160)
-        state_layout.addWidget(self.game_state_box)
+        self.game_state_box.setMaximumHeight(150)
+        left_col.addWidget(self.game_state_box)
+        panels.addLayout(left_col)
 
-        words_layout = QVBoxLayout()
-        words_layout.addWidget(QLabel("Possible Words:"))
+        right_col = QVBoxLayout()
+        right_col.setSpacing(4)
+        lbl2 = QLabel("Possible Words")
+        lbl2.setFont(QFont(FONT, 10, QFont.Bold))
+        lbl2.setStyleSheet(f"color: {C['text_sub']};")
+        right_col.addWidget(lbl2)
         self.possible_words_box = QTextEdit()
         self.possible_words_box.setReadOnly(True)
-        self.possible_words_box.setMaximumHeight(160)
-        words_layout.addWidget(self.possible_words_box)
+        self.possible_words_box.setMaximumHeight(150)
+        right_col.addWidget(self.possible_words_box)
+        panels.addLayout(right_col)
 
-        game_state_layout.addLayout(state_layout)
-        game_state_layout.addLayout(words_layout)
-        layout.addLayout(game_state_layout)
+        root.addLayout(panels)
+        root.addSpacing(12)
 
-        layout.addWidget(QLabel("Current Constraints:"))
+        # Constraints
+        lbl3 = QLabel("Constraints")
+        lbl3.setFont(QFont(FONT, 10, QFont.Bold))
+        lbl3.setStyleSheet(f"color: {C['text_sub']};")
+        root.addWidget(lbl3)
         self.constraints_box = QTextEdit()
         self.constraints_box.setReadOnly(True)
-        self.constraints_box.setMaximumHeight(120)
-        layout.addWidget(self.constraints_box)
+        self.constraints_box.setMaximumHeight(100)
+        root.addWidget(self.constraints_box)
 
-        self.setLayout(layout)
+        self.setLayout(root)
 
-    # ---- coordinates ----
+    # ── Coordinates ──
     def set_coordinates(self):
         try:
             pos = pyautogui.position()
@@ -236,7 +364,7 @@ class WordleGUI(QWidget):
             self.coordinate_selector = CoordinateSelector(self)
             self.coordinate_selector.coordinates_selected.connect(self.on_raw_points_selected)
             self.coordinate_selector.show()
-            self.status_label.setText("Open: capture top-left, then bottom-right.")
+            self.status_label.setText("Capture top-left, then bottom-right...")
         except Exception as e:
             QMessageBox.critical(
                 self, "PyAutoGUI Error",
@@ -244,12 +372,9 @@ class WordleGUI(QWidget):
             )
 
     def on_raw_points_selected(self, raw_points):
-        """Receive RAW logical points, scale like main2, set grid, and save a red-border preview."""
         try:
             (x1_log, y1_log), (x2_log, y2_log) = raw_points
-
-            # === SCALE EXACTLY LIKE main2 ===
-            screen_size = pyautogui.size()  # logical size
+            screen_size = pyautogui.size()
             screenshot = pyautogui.screenshot()
             img = cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
             real_h, real_w = img.shape[:2]
@@ -268,41 +393,26 @@ class WordleGUI(QWidget):
                 raise ValueError("Coordinates outside screen bounds")
 
             self.solver.grid_region = {
-                'left': left,
-                'top': top,
-                'width': right - left,
-                'height': bottom - top
+                'left': left, 'top': top,
+                'width': right - left, 'height': bottom - top
             }
-
-            self.coord_status.setText(f"Coordinates: {left}, {top}  {right-left}x{bottom-top}")
-            self.status_label.setText("Coordinates set successfully!")
-
-            # Save red-border preview (full screen), just like main2
-            
-            #self._save_preview_image(img, left, top, right, bottom)
-
-            # Quick sanity read (no UI change if it fails)
+            self.coord_status.setText(f"{left}, {top} — {right-left} x {bottom-top}")
+            self.status_label.setText("Coordinates set")
             game_state = self.solver.read_game_state(img, self.solver.grid_region)
-            self.status_label.setText("Coordinates set, preview saved.")
 
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to set coordinates:\n{str(e)}")
             self.status_label.setText("Failed to set coordinates")
 
     def _save_preview_image(self, bgr_fullscreen_img, left, top, right, bottom):
-        """Draw the red rectangle and save a timestamped preview PNG."""
-        # draw red border
         cv2.rectangle(bgr_fullscreen_img, (left, top), (right, bottom), (0, 0, 255), 3)
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         out_path = f"grid_preview_gui_{ts}.png"
         cv2.imwrite(out_path, bgr_fullscreen_img)
-        QMessageBox.information(
-            self, "Preview Saved",
-            f"Saved '{out_path}' with a red border.\nOpen it to verify alignment."
-        )
+        QMessageBox.information(self, "Preview Saved",
+            f"Saved '{out_path}' with red border.\nOpen it to verify alignment.")
 
     def save_grid_preview(self):
-        """Manual button to re-save the red-border preview with current grid_region."""
         try:
             if not self.solver.grid_region:
                 QMessageBox.warning(self, "No Coordinates", "Set grid coordinates first.")
@@ -311,60 +421,55 @@ class WordleGUI(QWidget):
             img = cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
             gr = self.solver.grid_region
             left, top = gr['left'], gr['top']
-            right, bottom = gr['left'] + gr['width'], gr['top'] + gr['height']
+            right, bottom = left + gr['width'], top + gr['height']
             self._save_preview_image(img, left, top, right, bottom)
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to save preview:\n{e}")
 
-    # ---- analysis / monitoring ----
+    # ── Analysis ──
     def analyze_once(self):
-
         try:
             self.status_label.setText("Analyzing...")
             QApplication.processEvents()
 
             screenshot = self.solver.take_screenshot()
             game_state = self.solver.read_game_state(screenshot, self.solver.grid_region)
-
             self.display_game_state(game_state)
 
             completed_rows = self.solver.get_completed_rows(game_state)
             if not completed_rows:
-                self.status_label.setText("No completed rows yet. Play a word first!")
-                self.next_word_label.setText("Next word: Try a strong starter")
+                self.status_label.setText("No completed rows — play a word first")
+                self.next_word_label.setText("---")
+                self.next_word_label.setStyleSheet(f"color: {C['text_sub']}; letter-spacing: 10px;")
                 return
 
-            # ONLY process rows we haven't seen before
             new_rows = [row for row in completed_rows if row not in self.processed_rows]
-
             if new_rows:
                 self.prompt_for_words(new_rows, game_state)
                 self.processed_rows.update(new_rows)
 
-            # Always calculate suggestion with current constraints
             possible = self.solver.get_possible_words()
             if possible:
                 suggestion = self.solver.suggest_best_word(possible)
-                self.next_word_label.setText(f"Next word: {suggestion}")
+                self.next_word_label.setText(suggestion.upper())
+                self.next_word_label.setStyleSheet(f"color: {C['green']}; letter-spacing: 10px;")
                 self.update_displays(game_state, possible)
-                self.status_label.setText(f"Analysis complete. {len(possible)} possible words left.")
+                self.status_label.setText(f"{len(possible)} possible words remaining")
             else:
-                self.next_word_label.setText("Next word: (none)")
-                self.status_label.setText("No possible words found.")
+                self.next_word_label.setText("---")
+                self.next_word_label.setStyleSheet(f"color: {C['error']}; letter-spacing: 10px;")
+                self.status_label.setText("No possible words found")
 
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Analysis failed:\n{str(e)}")
             self.status_label.setText("Analysis failed")
 
     def prompt_for_words(self, completed_rows, game_state):
-        """Ask the word for each completed row (show emoji colors)."""
-        from PyQt5.QtWidgets import QInputDialog
         for row_num in completed_rows:
             color_str = self.color_row_to_emoji(game_state[row_num])
             text, ok = QInputDialog.getText(
-                self, f'Word for Row {row_num}',
-                f'{color_str}\nWhat word did you play?'
-            )
+                self, f'Row {row_num}',
+                f'{color_str}\n\nWhat word did you play in row {row_num}?')
             word = (text or "").upper().strip()
             if ok and len(word) == 5:
                 self.solver.update_constraints(word, game_state[row_num])
@@ -372,12 +477,14 @@ class WordleGUI(QWidget):
         possible = self.solver.get_possible_words()
         if possible:
             suggestion = self.solver.suggest_best_word(possible)
-            self.next_word_label.setText(f"Next word: {suggestion}")
+            self.next_word_label.setText(suggestion.upper())
+            self.next_word_label.setStyleSheet(f"color: {C['green']}; letter-spacing: 10px;")
             self.update_displays(game_state, possible)
-            self.status_label.setText(f"Analysis complete. {len(possible)} possible words left.")
+            self.status_label.setText(f"{len(possible)} possible words remaining")
         else:
-            self.next_word_label.setText("Next word: (none)")
-            self.status_label.setText("No possible words — check inputs/rows.")
+            self.next_word_label.setText("---")
+            self.next_word_label.setStyleSheet(f"color: {C['error']}; letter-spacing: 10px;")
+            self.status_label.setText("No possible words — check inputs")
 
     def start_monitoring(self):
         self.timer.start(3000)
@@ -397,43 +504,62 @@ class WordleGUI(QWidget):
             game_state = self.solver.read_game_state(screenshot, self.solver.grid_region)
             self.display_game_state(game_state)
             if self.solver.check_if_won(game_state):
-                self.next_word_label.setText("🎉 WORDLE SOLVED!")
+                self.next_word_label.setText("SOLVED")
+                self.next_word_label.setStyleSheet(f"color: {C['green']}; letter-spacing: 10px;")
                 self.stop_monitoring()
         except Exception as e:
-            self.status_label.setText(f"Update failed: {str(e)}")
+            self.status_label.setText(f"Update error: {str(e)[:40]}")
 
-    # ---- UI helpers ----
     def display_game_state(self, game_state):
-        """Display rows using EMOJIS."""
         text = ""
         for i, row in enumerate(game_state):
             row_str = self.color_row_to_emoji(row)
-            text += f"Row {i}: {row_str}\n"
+            text += f"Row {i}:  {row_str}\n"
         self.game_state_box.setPlainText(text)
 
     def update_displays(self, game_state, possible_words):
         self.display_game_state(game_state)
         words_text = '\n'.join(possible_words[:50])
         if len(possible_words) > 50:
-            words_text += f"\n... and {len(possible_words) - 50} more"
+            words_text += f"\n... +{len(possible_words) - 50} more"
         self.possible_words_box.setPlainText(words_text)
 
         c = self.solver.current_constraints
-        constraints_text = f"Green: {c['green']}\nYellow: {list(c['yellow'])}\nGray: {list(c['gray'])}"
+        constraints_text = (
+            f"Green:   {c['green']}\n"
+            f"Yellow:  {list(c['yellow'])}\n"
+            f"Gray:    {list(c['gray'])}")
         self.constraints_box.setPlainText(constraints_text)
 
     def clear_history(self):
-        self.solver.current_constraints = {'green': {}, 'yellow': set(), 'gray': set(), 'yellow_positions': {}}
-        self.processed_rows.clear() 
-        self.next_word_label.setText("Next word: ---")
+        self.solver.current_constraints = {
+            'green': {}, 'yellow': set(), 'gray': set(), 'yellow_positions': {}
+        }
+        self.processed_rows.clear()
+        self.next_word_label.setText("---")
+        self.next_word_label.setStyleSheet(f"color: {C['text_sub']}; letter-spacing: 10px;")
         self.game_state_box.clear()
         self.possible_words_box.clear()
         self.constraints_box.clear()
-        self.status_label.setText("History cleared. Ready for new game.")
+        self.status_label.setText("Cleared — ready for new game")
 
 
 def main():
     app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+
+    palette = QPalette()
+    palette.setColor(QPalette.Window, QColor(C['bg']))
+    palette.setColor(QPalette.WindowText, QColor(C['text']))
+    palette.setColor(QPalette.Base, QColor(C['tile_bg']))
+    palette.setColor(QPalette.AlternateBase, QColor(C['surface']))
+    palette.setColor(QPalette.Text, QColor(C['text']))
+    palette.setColor(QPalette.Button, QColor(C['surface']))
+    palette.setColor(QPalette.ButtonText, QColor(C['text']))
+    palette.setColor(QPalette.Highlight, QColor(C['green']))
+    palette.setColor(QPalette.HighlightedText, QColor(C['white']))
+    app.setPalette(palette)
+
     try:
         window = WordleGUI()
         window.show()
