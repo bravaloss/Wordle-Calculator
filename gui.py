@@ -149,7 +149,7 @@ class WordleGUI(QWidget):
         return ' '.join(lg.get(c, '❓') for c in row_colors)
 
     def init_ui(self):
-        self.setWindowTitle("Wordle Solver GUI")
+        self.setWindowTitle("Wordle Solver - Made by Ben :)")
         self.setGeometry(200, 200, 640, 540)
 
         layout = QVBoxLayout()
@@ -278,7 +278,8 @@ class WordleGUI(QWidget):
             self.status_label.setText("Coordinates set successfully!")
 
             # Save red-border preview (full screen), just like main2
-            self._save_preview_image(img, left, top, right, bottom)
+            
+            #self._save_preview_image(img, left, top, right, bottom)
 
             # Quick sanity read (no UI change if it fails)
             game_state = self.solver.read_game_state(img, self.solver.grid_region)

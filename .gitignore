@@ -1,10 +1,13 @@
 # macOS
 .DS_Store
 
-# Python
+# Python cache
 __pycache__/
 *.pyc
 
 # Editor temp/lock files
 .#*
 
+# Wordle Solver previews (red border screenshots)
+grid_preview*.png
+grid_preview_gui_*.png
