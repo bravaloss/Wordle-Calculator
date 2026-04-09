@@ -1,5 +1,4 @@
-# gui.py — uses main2 color detection as-is, shows Wordle-style EMOJIS,
-# and saves a red-border preview image after setting coordinates.
+# gui.py — uses main2 color detection, shows Wordle-style EMOJIS.
 
 import sys
 from PyQt5.QtCore import pyqtSignal, QTimer, Qt
@@ -8,12 +7,10 @@ from PyQt5.QtWidgets import (
     QLabel, QTextEdit, QHBoxLayout, QMessageBox, QFrame,
     QInputDialog
 )
-from PyQt5.QtGui import QFont, QColor, QPalette
+from PyQt5.QtGui import QFont, QColor, QPalette, QIcon
 import pyautogui
 import cv2
 import numpy as np
-import datetime
-
 try:
     from main2 import WordleSolver
 except ImportError:
@@ -235,6 +232,7 @@ class WordleGUI(QWidget):
         self.setMinimumSize(680, 600)
         self.resize(720, 640)
         self.setStyleSheet(STYLESHEET)
+        self.setWindowIcon(QIcon("/Users/bravalos/Pictures/wordle.png"))
 
         root = QVBoxLayout()
         root.setContentsMargins(24, 20, 24, 20)
@@ -260,10 +258,6 @@ class WordleGUI(QWidget):
         self.coord_btn = QPushButton("Set Grid")
         self.coord_btn.clicked.connect(self.set_coordinates)
         coord_row.addWidget(self.coord_btn)
-
-        self.preview_btn = QPushButton("Preview")
-        self.preview_btn.clicked.connect(self.save_grid_preview)
-        coord_row.addWidget(self.preview_btn)
 
         self.coord_status = QLabel("1640, 386 — 582 x 698")
         self.coord_status.setFont(QFont(MONO, 11))
@@ -404,28 +398,6 @@ class WordleGUI(QWidget):
             QMessageBox.critical(self, "Error", f"Failed to set coordinates:\n{str(e)}")
             self.status_label.setText("Failed to set coordinates")
 
-    def _save_preview_image(self, bgr_fullscreen_img, left, top, right, bottom):
-        cv2.rectangle(bgr_fullscreen_img, (left, top), (right, bottom), (0, 0, 255), 3)
-        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        out_path = f"grid_preview_gui_{ts}.png"
-        cv2.imwrite(out_path, bgr_fullscreen_img)
-        QMessageBox.information(self, "Preview Saved",
-            f"Saved '{out_path}' with red border.\nOpen it to verify alignment.")
-
-    def save_grid_preview(self):
-        try:
-            if not self.solver.grid_region:
-                QMessageBox.warning(self, "No Coordinates", "Set grid coordinates first.")
-                return
-            screenshot = pyautogui.screenshot()
-            img = cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
-            gr = self.solver.grid_region
-            left, top = gr['left'], gr['top']
-            right, bottom = left + gr['width'], top + gr['height']
-            self._save_preview_image(img, left, top, right, bottom)
-        except Exception as e:
-            QMessageBox.critical(self, "Error", f"Failed to save preview:\n{e}")
-
     # ── Analysis ──
     def analyze_once(self):
         try:
@@ -547,6 +519,7 @@ class WordleGUI(QWidget):
 def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    app.setWindowIcon(QIcon("/Users/bravalos/Pictures/wordle.png"))
 
     palette = QPalette()
     palette.setColor(QPalette.Window, QColor(C['bg']))
