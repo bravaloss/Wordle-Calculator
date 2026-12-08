@@ -1,13 +1,14 @@
 # gui.py — uses main2 color detection, shows Wordle-style EMOJIS.
 
 import sys
-from PyQt5.QtCore import pyqtSignal, QTimer, Qt
+import math
+from PyQt5.QtCore import pyqtSignal, QTimer, Qt, QVariantAnimation, QEasingCurve
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QPushButton,
     QLabel, QTextEdit, QHBoxLayout, QMessageBox, QFrame,
     QInputDialog
 )
-from PyQt5.QtGui import QFont, QColor, QPalette, QIcon
+from PyQt5.QtGui import QFont, QColor, QPalette, QIcon, QPainter, QPen
 import pyautogui
 import cv2
 import numpy as np
@@ -22,6 +23,7 @@ C = {
     "bg":        "#121213",
     "surface":   "#1a1a1b",
     "border":    "#3a3a3c",
+    "typed":     "#565758",   # outline of a filled, unrevealed tile
     "tile_bg":   "#272729",
     "green":     "#538d4e",
     "yellow":    "#b59f3b",
@@ -294,10 +296,94 @@ class ConstraintsPanel(QFrame):
             self._placeholder(self.gray_row, "none yet")
 
 
+class FlipTile(QWidget):
+    """One board tile, painted by hand so it can do Wordle's reveal flip:
+    it squashes to a line, switches to its color at the halfway point, and
+    opens back up."""
+
+    FLIP_MS = 450
+
+    def __init__(self, size, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(size, size)
+        self.state = ("", None, C['border'])  # letter, fill color, border color
+        self.front = None                      # state shown during the first half of a flip
+        self.t = 1.0                           # flip progress, 0..1
+
+        self.anim = QVariantAnimation(self)
+        self.anim.setStartValue(0.0)
+        self.anim.setEndValue(1.0)
+        self.anim.setDuration(self.FLIP_MS)
+        self.anim.setEasingCurve(QEasingCurve.InOutQuad)
+        self.anim.valueChanged.connect(self._step)
+        self.anim.finished.connect(self._done)
+
+        self.delay = QTimer(self)
+        self.delay.setSingleShot(True)
+        self.delay.timeout.connect(self.anim.start)
+
+    def set_state(self, letter, fill, border, flip=False, delay=0):
+        new = (letter, fill, border)
+        if new == self.state and not flip:
+            return
+        self.delay.stop()
+        self.anim.stop()
+        if flip:
+            # Before flipping, show the letter in an outlined tile
+            self.front = (letter, None, C['typed'])
+            self.t = 0.0
+            self.delay.start(delay)
+        else:
+            self.front = None
+            self.t = 1.0
+        self.state = new
+        self.update()
+
+    def _step(self, value):
+        self.t = value
+        self.update()
+
+    def _done(self):
+        self.front = None
+        self.t = 1.0
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        if self.front is not None:
+            letter, fill, border = self.front if self.t < 0.5 else self.state
+            squash = max(abs(math.cos(math.pi * self.t)), 0.02)
+        else:
+            letter, fill, border = self.state
+            squash = 1.0
+
+        w, h = self.width(), self.height()
+        p.translate(w / 2, h / 2)
+        p.scale(1, squash)
+        p.translate(-w / 2, -h / 2)
+
+        rect = self.rect().adjusted(1, 1, -1, -1)
+        if fill:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(fill))
+        else:
+            p.setPen(QPen(QColor(border), 2))
+            p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(rect, 2, 2)
+
+        if letter:
+            p.setPen(QColor(C['white']))
+            p.setFont(QFont(FONT, 10, QFont.Bold))
+            p.drawText(rect, Qt.AlignCenter, letter)
+
+
 class GameBoardPanel(QFrame):
-    """Mini Wordle board: colored tiles with the played letters."""
+    """Mini Wordle board. A row stays as outlined tiles until it's been
+    analyzed, then flips tile by tile to reveal its colors, like Wordle."""
 
     ROWS, COLS, TILE = 6, 5, 21
+    STAGGER_MS = 250   # delay between neighbouring tiles starting their flip
     FILL = {'green': C['green'], 'yellow': C['yellow'], 'gray': C['border']}
 
     def __init__(self, parent=None):
@@ -323,38 +409,45 @@ class GameBoardPanel(QFrame):
             row.addStretch()
             tiles = []
             for _ in range(self.COLS):
-                t = QLabel("")
-                t.setFixedSize(self.TILE, self.TILE)
-                t.setAlignment(Qt.AlignCenter)
-                t.setFont(QFont(FONT, 10, QFont.Bold))
+                t = FlipTile(self.TILE)
                 row.addWidget(t)
                 tiles.append(t)
             row.addStretch()
             outer.addLayout(row)
             self.tiles.append(tiles)
         outer.addStretch()
-        self.clear()
+        self.revealed = set()
 
     def clear(self):
-        self.update_board([], {})
+        self.revealed = set()
+        for tiles in self.tiles:
+            for tile in tiles:
+                tile.set_state("", None, C['border'])
 
-    def update_board(self, game_state, row_words):
+    def update_board(self, game_state, row_words, analyzed=()):
+        """analyzed: rows the solver has finished with. Rows that just joined
+        it flip in order, one tile after another."""
+        has_colors = lambda r: r < len(game_state) and any(
+            color in self.FILL for color in game_state[r])
+        now = {r for r in analyzed if has_colors(r)}
+        new_rows = sorted(now - self.revealed)
+
         for r, tiles in enumerate(self.tiles):
             colors = game_state[r] if r < len(game_state) else []
             word = (row_words.get(r) or "").upper()
             for c, tile in enumerate(tiles):
-                color = colors[c] if c < len(colors) else 'empty'
-                fill = self.FILL.get(color)
-                if fill:
-                    tile.setText(word[c] if c < len(word) else "")
-                    tile.setStyleSheet(
-                        f"background-color: {fill}; color: {C['white']};"
-                        f"border: 2px solid {fill}; border-radius: 2px;")
+                letter = word[c] if c < len(word) else ""
+                fill = self.FILL.get(colors[c]) if c < len(colors) else None
+                if r in now:
+                    flip = r in new_rows
+                    delay = (new_rows.index(r) * self.COLS + c) * self.STAGGER_MS if flip else 0
+                    tile.set_state(letter, fill, fill or C['border'], flip=flip, delay=delay)
+                elif fill:
+                    # Played but not analyzed yet: outlined, waiting to flip
+                    tile.set_state(letter, None, C['typed'])
                 else:
-                    tile.setText("")
-                    tile.setStyleSheet(
-                        f"background-color: transparent;"
-                        f"border: 2px solid {C['border']}; border-radius: 2px;")
+                    tile.set_state("", None, C['border'])
+        self.revealed = now
 
 
 class WordleGUI(QWidget):
@@ -627,6 +720,7 @@ class WordleGUI(QWidget):
             if word and len(word) == 5:
                 self.row_words[row_num] = word
                 self.solver.update_constraints(word, game_state[row_num])
+            self.processed_rows.add(row_num)  # row is analyzed: the board flips it
 
         self.display_game_state(game_state)
 
@@ -676,7 +770,7 @@ class WordleGUI(QWidget):
             self.status_label.setText(f"Update error: {str(e)[:40]}")
 
     def display_game_state(self, game_state):
-        self.game_state_box.update_board(game_state, self.row_words)
+        self.game_state_box.update_board(game_state, self.row_words, self.processed_rows)
 
     def update_displays(self, game_state, possible_words):
         self.display_game_state(game_state)
