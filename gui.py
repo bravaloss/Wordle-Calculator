@@ -262,7 +262,6 @@ class ConstraintsPanel(QFrame):
         for layout in (self.green_row, self.yellow_row, self.gray_row):
             self._clear_layout(layout)
 
-        # Green: 5 board slots, empty ones outlined
         green = c.get('green', {})
         for pos in range(5):
             if pos in green:
@@ -273,7 +272,6 @@ class ConstraintsPanel(QFrame):
                 self.green_row.addWidget(self._tile(
                     "", "transparent", self.TILE, border=C['border']))
 
-        # Yellow: letters with excluded positions in tooltip
         yellow = sorted(c.get('yellow', set()))
         bad_pos = c.get('yellow_positions', {})
         if yellow:
@@ -287,7 +285,6 @@ class ConstraintsPanel(QFrame):
         else:
             self._placeholder(self.yellow_row, "none yet")
 
-        # Gray: smaller muted tiles, alphabetical
         gray = sorted(c.get('gray', set()))
         if gray:
             for letter in gray:
@@ -297,11 +294,75 @@ class ConstraintsPanel(QFrame):
             self._placeholder(self.gray_row, "none yet")
 
 
+class GameBoardPanel(QFrame):
+    """Mini Wordle board: colored tiles with the played letters."""
+
+    ROWS, COLS, TILE = 6, 5, 21
+    FILL = {'green': C['green'], 'yellow': C['yellow'], 'gray': C['border']}
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("board")
+        self.setStyleSheet(f"""
+            QFrame#board {{
+                background-color: {C['surface']};
+                border: 1px solid {C['border']};
+                border-radius: 6px;
+            }}
+        """)
+        self.setFixedHeight(150)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(8, 6, 8, 6)
+        outer.setSpacing(3)
+        outer.addStretch()
+
+        self.tiles = []
+        for _ in range(self.ROWS):
+            row = QHBoxLayout()
+            row.setSpacing(3)
+            row.addStretch()
+            tiles = []
+            for _ in range(self.COLS):
+                t = QLabel("")
+                t.setFixedSize(self.TILE, self.TILE)
+                t.setAlignment(Qt.AlignCenter)
+                t.setFont(QFont(FONT, 10, QFont.Bold))
+                row.addWidget(t)
+                tiles.append(t)
+            row.addStretch()
+            outer.addLayout(row)
+            self.tiles.append(tiles)
+        outer.addStretch()
+        self.clear()
+
+    def clear(self):
+        self.update_board([], {})
+
+    def update_board(self, game_state, row_words):
+        for r, tiles in enumerate(self.tiles):
+            colors = game_state[r] if r < len(game_state) else []
+            word = (row_words.get(r) or "").upper()
+            for c, tile in enumerate(tiles):
+                color = colors[c] if c < len(colors) else 'empty'
+                fill = self.FILL.get(color)
+                if fill:
+                    tile.setText(word[c] if c < len(word) else "")
+                    tile.setStyleSheet(
+                        f"background-color: {fill}; color: {C['white']};"
+                        f"border: 2px solid {fill}; border-radius: 2px;")
+                else:
+                    tile.setText("")
+                    tile.setStyleSheet(
+                        f"background-color: transparent;"
+                        f"border: 2px solid {C['border']}; border-radius: 2px;")
+
+
 class WordleGUI(QWidget):
     def __init__(self):
         super().__init__()
         self.solver = WordleSolver()
         self.processed_rows = set()
+        self.row_words = {}
 
         self.solver.grid_region = {
             'left': 1886,
@@ -426,9 +487,7 @@ class WordleGUI(QWidget):
         lbl1.setFont(QFont(FONT, 10, QFont.Bold))
         lbl1.setStyleSheet(f"color: {C['text_sub']};")
         left_col.addWidget(lbl1)
-        self.game_state_box = QTextEdit()
-        self.game_state_box.setReadOnly(True)
-        self.game_state_box.setMaximumHeight(150)
+        self.game_state_box = GameBoardPanel()
         left_col.addWidget(self.game_state_box)
         panels.addLayout(left_col)
 
@@ -566,7 +625,10 @@ class WordleGUI(QWidget):
                 word = (text or "").upper().strip() or None
 
             if word and len(word) == 5:
+                self.row_words[row_num] = word
                 self.solver.update_constraints(word, game_state[row_num])
+
+        self.display_game_state(game_state)
 
         possible = self.solver.get_possible_words()
         if possible:
@@ -614,11 +676,7 @@ class WordleGUI(QWidget):
             self.status_label.setText(f"Update error: {str(e)[:40]}")
 
     def display_game_state(self, game_state):
-        text = ""
-        for i, row in enumerate(game_state):
-            row_str = self.color_row_to_emoji(row)
-            text += f"Row {i}:  {row_str}\n"
-        self.game_state_box.setPlainText(text)
+        self.game_state_box.update_board(game_state, self.row_words)
 
     def update_displays(self, game_state, possible_words):
         self.display_game_state(game_state)
@@ -638,6 +696,7 @@ class WordleGUI(QWidget):
             'green': {}, 'yellow': set(), 'gray': set(), 'yellow_positions': {}
         }
         self.processed_rows.clear()
+        self.row_words.clear()
         self.solver.key_logger.clear_words()
         self.next_word_label.setText("---")
         self.next_word_label.setStyleSheet(f"color: {C['text_sub']}; letter-spacing: 10px;")
