@@ -67,12 +67,7 @@ class WordleSolver:
     def __init__(self):
         # Load word list
         self.possible_words = self.load_word_list()
-        self.current_constraints = {
-            'green': {},  # position: letter
-            'yellow': set(),  # letters that are in word but wrong position
-            'gray': set(),  # letters not in word
-            'yellow_positions': {}  # letter: set of positions it can't be in
-        }
+        self.reset_constraints()
 
         # Wordle color definitions (RGB values) - FINAL CALIBRATED COLORS
         self.colors = {
@@ -231,7 +226,13 @@ class WordleSolver:
         return game_state
 
     def read_row_word(self, screenshot, grid_region, row_num):
-        """Read the 5-letter word from a completed row using OCR."""
+        """Read the 5-letter word from a completed row using OCR.
+
+        Each tile's letter is white, so threshold high and invert to get black
+        text on white (what Tesseract expects). The five tiles are joined into
+        one strip and read as a single line, which is far more reliable than
+        recognising isolated characters.
+        """
         grid = screenshot[grid_region['top']:grid_region['top']+grid_region['height'],
                          grid_region['left']:grid_region['left']+grid_region['width']]
 
@@ -239,91 +240,116 @@ class WordleSolver:
         tile_height = grid_region['height'] // rows
         tile_width = grid_region['width'] // cols
 
-        word = ""
+        parts = []
         for col in range(cols):
-            y1 = row_num * tile_height
-            y2 = (row_num + 1) * tile_height
-            x1 = col * tile_width
-            x2 = (col + 1) * tile_width
-
+            y1, y2 = row_num * tile_height, (row_num + 1) * tile_height
+            x1, x2 = col * tile_width, (col + 1) * tile_width
             tile = grid[y1:y2, x1:x2]
 
-            # Crop a small border to remove tile edges
+            # Crop a border to remove tile edges
             margin = max(4, tile.shape[0] // 8)
             tile = tile[margin:-margin, margin:-margin]
 
-            # Convert to grayscale and threshold — letter is bright on dark/colored bg
             gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
-            _, thresh = cv2.threshold(gray, 100, 255, cv2.THRESH_BINARY)
+            _, letter = cv2.threshold(gray, 200, 255, cv2.THRESH_BINARY_INV)
+            parts.append(letter)
 
-            # Scale up for better OCR accuracy
-            scale = 4
-            big = cv2.resize(thresh, (thresh.shape[1] * scale, thresh.shape[0] * scale),
-                             interpolation=cv2.INTER_NEAREST)
+        h = min(p.shape[0] for p in parts)
+        parts = [p[:h] for p in parts]
+        gap = np.full((h, max(1, h // 3)), 255, np.uint8)
+        strip = np.hstack([x for p in parts for x in (p, gap)][:-1])
+        strip = cv2.copyMakeBorder(strip, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
 
-            pil_img = Image.fromarray(big)
-            config = "--psm 10 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-            char = pytesseract.image_to_string(pil_img, config=config).strip().upper()
-            word += char[0] if char else "?"
+        # OCR output varies with letter size, so try a few sizes (independent
+        # of screen scaling) and accept the first read that's a real word.
+        config = "--psm 7 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        valid = set(self.possible_words)
+        for target in (56, 48, 64, 40, 72):
+            scale = target / h
+            img = cv2.resize(strip, None, fx=scale, fy=scale,
+                             interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
+            text = pytesseract.image_to_string(Image.fromarray(img), config=config)
+            word = "".join(ch for ch in text.upper() if ch.isalpha())
+            if word in valid:
+                return word
+        return None
 
-        return word if len(word) == 5 and "?" not in word else None
+    def reset_constraints(self):
+        """Clear all accumulated constraints (start of a new game)."""
+        self.current_constraints = {
+            'green': {},             # position: letter
+            'yellow': set(),         # letters in the word, position unknown
+            'gray': set(),           # letters not in the word at all
+            'yellow_positions': {},  # letter: set of positions it can't be in
+            'min_count': {},         # letter: minimum occurrences in the answer
+            'max_count': {},         # letter: exact cap, known when a copy came back gray
+        }
 
     def update_constraints(self, word, colors):
-        """Update word constraints based on feedback - simplified fix"""
+        """Update constraints from one guess and its tile colors.
+
+        Handles repeated letters the way Wordle scores them: if a letter is
+        played twice and one copy is gray, the answer contains exactly as many
+        copies as came back green/yellow, and the gray spot isn't that letter.
+        """
         word = word.upper()
+        c = self.current_constraints
 
-        # Track which letters appear and their results
         letter_results = {}
-        for i, (letter, color) in enumerate(zip(word, colors)):
-            if letter not in letter_results:
-                letter_results[letter] = []
-            letter_results[letter].append((i, color))
+        for pos, (letter, color) in enumerate(zip(word, colors)):
+            letter_results.setdefault(letter, []).append((pos, color))
 
-        # Process each letter's results
         for letter, results in letter_results.items():
-            has_green = any(color == 'green' for pos, color in results)
-            has_yellow = any(color == 'yellow' for pos, color in results)
+            hits = sum(1 for _, color in results if color in ('green', 'yellow'))
+            has_gray = any(color == 'gray' for _, color in results)
 
-            # Process each position
             for pos, color in results:
                 if color == 'green':
-                    self.current_constraints['green'][pos] = letter
-                elif color == 'yellow':
-                    self.current_constraints['yellow'].add(letter)
-                    if letter not in self.current_constraints['yellow_positions']:
-                        self.current_constraints['yellow_positions'][letter] = set()
-                    self.current_constraints['yellow_positions'][letter].add(pos)
+                    c['green'][pos] = letter
+                elif color in ('yellow', 'gray') and hits:
+                    # Yellow, or a gray duplicate: letter is in the word but not here
+                    c['yellow_positions'].setdefault(letter, set()).add(pos)
+                if color == 'yellow':
+                    c['yellow'].add(letter)
 
-            # Only mark as gray if letter has NO green or yellow instances
-            if not has_green and not has_yellow:
-                self.current_constraints['gray'].add(letter)
-
-
+            if hits == 0:
+                c['gray'].add(letter)
+            else:
+                c['min_count'][letter] = max(c['min_count'].get(letter, 0), hits)
+                if has_gray:
+                    c['max_count'][letter] = hits
 
     def is_word_valid(self, word):
         """Check if a word satisfies all current constraints"""
         word = word.upper()
+        c = self.current_constraints
 
-        # Check gray letters (not in word)
-        if any(letter in word for letter in self.current_constraints['gray']):
+        # Letters known to be absent
+        if any(letter in word for letter in c['gray']):
             return False
 
-        # Check green letters (correct position)
-        for pos, letter in self.current_constraints['green'].items():
+        # Correct positions
+        for pos, letter in c['green'].items():
             if word[pos] != letter:
                 return False
 
-        # Check yellow letters (in word but wrong position)
-        for letter in self.current_constraints['yellow']:
+        # Present letters must appear
+        for letter in c['yellow']:
             if letter not in word:
                 return False
 
-            # Check that yellow letters aren't in their known wrong positions
-            if letter in self.current_constraints['yellow_positions']:
-                wrong_positions = self.current_constraints['yellow_positions'][letter]
-                for pos in wrong_positions:
-                    if word[pos] == letter:
-                        return False
+        # Positions a letter is known not to occupy
+        for letter, bad_positions in c['yellow_positions'].items():
+            if any(word[pos] == letter for pos in bad_positions):
+                return False
+
+        # Letter counts from repeated-letter feedback
+        for letter, n in c['min_count'].items():
+            if word.count(letter) < n:
+                return False
+        for letter, n in c['max_count'].items():
+            if word.count(letter) > n:
+                return False
 
         return True
 
@@ -339,19 +365,37 @@ class WordleSolver:
                 freq[letter] += 1
         return freq
 
+    def calculate_positional_frequencies(self, words):
+        """Count how often each letter appears at each of the 5 positions."""
+        freq = [Counter() for _ in range(5)]
+        for word in words:
+            for pos, letter in enumerate(word):
+                freq[pos][letter] += 1
+        return freq
+
+    def score_word(self, word, pos_freq):
+        """Positional letter-frequency score. Repeated letters only count
+        once, so words that test more distinct letters rank higher."""
+        seen = set()
+        score = 0
+        for pos, letter in enumerate(word):
+            if letter in seen:
+                continue
+            seen.add(letter)
+            score += pos_freq[pos][letter]
+        return score
+
     def suggest_best_word(self, possible_words=None):
-
-        """Suggest a random word from possible words"""
-
+        """Return the candidate with the highest positional letter-frequency score."""
         if possible_words is None:
             possible_words = self.get_possible_words()
 
         if not possible_words:
             return None
 
-        # Just pick a random word from all possibilities
-        import random
-        return random.choice(possible_words)
+        pos_freq = self.calculate_positional_frequencies(possible_words)
+        # Ties broken alphabetically so the suggestion is deterministic
+        return max(sorted(possible_words), key=lambda w: self.score_word(w, pos_freq))
 
     def check_if_won(self, game_state):
         """Check if the game has been won (any row is all green)"""
