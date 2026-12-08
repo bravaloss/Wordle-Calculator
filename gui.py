@@ -1,7 +1,7 @@
 # gui.py — uses main2 color detection, shows Wordle-style EMOJIS.
 
 import sys
-from PyQt5.QtCore import pyqtSignal, QTimer, Qt
+from PyQt5.QtCore import pyqtSignal, QTimer, Qt, QSettings
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QPushButton,
     QLabel, QTextEdit, QHBoxLayout, QMessageBox, QFrame,
@@ -364,12 +364,8 @@ class WordleGUI(QWidget):
         self.processed_rows = set()
         self.row_words = {}
 
-        self.solver.grid_region = {
-            'left': 1886,
-            'top': 446,
-            'width': 748,
-            'height': 904
-        }
+        self.settings = QSettings("WordleSolver", "WordleSolver")
+        self.solver.grid_region = self.load_grid_region()
 
         self.coordinate_selector = None
         self.init_ui()
@@ -430,7 +426,7 @@ class WordleGUI(QWidget):
         self.coord_btn.clicked.connect(self.set_coordinates)
         coord_row.addWidget(self.coord_btn)
 
-        self.coord_status = QLabel("1886, 446 — 748 x 904")
+        self.coord_status = QLabel(self.grid_label(self.solver.grid_region))
         self.coord_status.setFont(QFont(MONO, 11))
         self.coord_status.setStyleSheet(f"color: {C['text_sub']}; padding-left: 8px;")
         coord_row.addWidget(self.coord_status)
@@ -518,6 +514,28 @@ class WordleGUI(QWidget):
         self.setLayout(root)
 
     # ── Coordinates ──
+    # Last "Set Grid" result is remembered between launches (QSettings).
+    # DEFAULT_GRID is only used on first launch, before Set Grid has been run.
+    DEFAULT_GRID = {'left': 1886, 'top': 446, 'width': 748, 'height': 904}
+
+    def load_grid_region(self):
+        region = {}
+        for key, default in self.DEFAULT_GRID.items():
+            try:
+                region[key] = int(self.settings.value(f"grid/{key}", default))
+            except (TypeError, ValueError):
+                return dict(self.DEFAULT_GRID)
+        return region
+
+    def save_grid_region(self, region):
+        for key in self.DEFAULT_GRID:
+            self.settings.setValue(f"grid/{key}", int(region[key]))
+        self.settings.sync()
+
+    @staticmethod
+    def grid_label(region):
+        return f"{region['left']}, {region['top']} — {region['width']} x {region['height']}"
+
     def set_coordinates(self):
         try:
             pos = pyautogui.position()
@@ -558,7 +576,8 @@ class WordleGUI(QWidget):
                 'left': left, 'top': top,
                 'width': right - left, 'height': bottom - top
             }
-            self.coord_status.setText(f"{left}, {top} — {right-left} x {bottom-top}")
+            self.save_grid_region(self.solver.grid_region)
+            self.coord_status.setText(self.grid_label(self.solver.grid_region))
             self.status_label.setText("Coordinates set")
             game_state = self.solver.read_game_state(img, self.solver.grid_region)
 
