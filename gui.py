@@ -189,6 +189,114 @@ class CoordinateSelector(QWidget):
         event.accept()
 
 
+class ConstraintsPanel(QFrame):
+    """Shows solver constraints as Wordle-style letter tiles."""
+
+    TILE = 30       # green / yellow tile size
+    SMALL = 24      # gray tile size
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("constraints")
+        self.setStyleSheet(f"""
+            QFrame#constraints {{
+                background-color: {C['surface']};
+                border: 1px solid {C['border']};
+                border-radius: 6px;
+            }}
+        """)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 10, 14, 10)
+        layout.setSpacing(8)
+
+        self.green_row = self._make_row(layout, "Correct")
+        self.yellow_row = self._make_row(layout, "Present")
+        self.gray_row = self._make_row(layout, "Absent")
+        self.clear()
+
+    def _make_row(self, parent_layout, title):
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        lbl = QLabel(title)
+        lbl.setFixedWidth(64)
+        lbl.setFont(QFont(FONT, 10, QFont.Bold))
+        lbl.setStyleSheet(f"color: {C['text_sub']};")
+        row.addWidget(lbl)
+        tiles = QHBoxLayout()
+        tiles.setSpacing(4)
+        row.addLayout(tiles)
+        row.addStretch()
+        parent_layout.addLayout(row)
+        return tiles
+
+    @staticmethod
+    def _clear_layout(layout):
+        while layout.count():
+            w = layout.takeAt(0).widget()
+            if w is not None:
+                w.hide()
+                w.deleteLater()
+
+    def _tile(self, letter, bg, size, border=None, fg=None, tooltip=None):
+        t = QLabel(letter)
+        t.setFixedSize(size, size)
+        t.setAlignment(Qt.AlignCenter)
+        t.setFont(QFont(FONT, 13 if size >= self.TILE else 11, QFont.Bold))
+        t.setStyleSheet(
+            f"background-color: {bg}; color: {fg or C['white']};"
+            f"border: 2px solid {border or bg}; border-radius: 3px;")
+        if tooltip:
+            t.setToolTip(tooltip)
+        return t
+
+    def _placeholder(self, layout, text):
+        lbl = QLabel(text)
+        lbl.setStyleSheet(f"color: {C['border']}; font-style: italic;")
+        layout.addWidget(lbl)
+
+    def clear(self):
+        self.update_constraints({'green': {}, 'yellow': set(), 'gray': set(),
+                                 'yellow_positions': {}})
+
+    def update_constraints(self, c):
+        for layout in (self.green_row, self.yellow_row, self.gray_row):
+            self._clear_layout(layout)
+
+        # Green: 5 board slots, empty ones outlined
+        green = c.get('green', {})
+        for pos in range(5):
+            if pos in green:
+                self.green_row.addWidget(self._tile(
+                    green[pos].upper(), C['green'], self.TILE,
+                    tooltip=f"{green[pos].upper()} is in position {pos + 1}"))
+            else:
+                self.green_row.addWidget(self._tile(
+                    "", "transparent", self.TILE, border=C['border']))
+
+        # Yellow: letters with excluded positions in tooltip
+        yellow = sorted(c.get('yellow', set()))
+        bad_pos = c.get('yellow_positions', {})
+        if yellow:
+            for letter in yellow:
+                excluded = sorted(p + 1 for p in bad_pos.get(letter, ()))
+                tip = f"{letter.upper()} is in the word"
+                if excluded:
+                    tip += f", not in position {', '.join(map(str, excluded))}"
+                self.yellow_row.addWidget(self._tile(
+                    letter.upper(), C['yellow'], self.TILE, tooltip=tip))
+        else:
+            self._placeholder(self.yellow_row, "none yet")
+
+        # Gray: smaller muted tiles, alphabetical
+        gray = sorted(c.get('gray', set()))
+        if gray:
+            for letter in gray:
+                self.gray_row.addWidget(self._tile(
+                    letter.upper(), C['border'], self.SMALL, fg=C['text_sub']))
+        else:
+            self._placeholder(self.gray_row, "none yet")
+
+
 class WordleGUI(QWidget):
     def __init__(self):
         super().__init__()
@@ -196,10 +304,10 @@ class WordleGUI(QWidget):
         self.processed_rows = set()
 
         self.solver.grid_region = {
-            'left': 1640,
-            'top': 386,
-            'width': 582,
-            'height': 698
+            'left': 1886,
+            'top': 446,
+            'width': 748,
+            'height': 904
         }
 
         self.coordinate_selector = None
@@ -207,6 +315,8 @@ class WordleGUI(QWidget):
 
         self.timer = QTimer()
         self.timer.timeout.connect(self.update_game_state)
+
+        self.solver.key_logger.start_monitoring()
 
     @staticmethod
     def legend():
@@ -259,7 +369,7 @@ class WordleGUI(QWidget):
         self.coord_btn.clicked.connect(self.set_coordinates)
         coord_row.addWidget(self.coord_btn)
 
-        self.coord_status = QLabel("1640, 386 — 582 x 698")
+        self.coord_status = QLabel("1886, 446 — 748 x 904")
         self.coord_status.setFont(QFont(MONO, 11))
         self.coord_status.setStyleSheet(f"color: {C['text_sub']}; padding-left: 8px;")
         coord_row.addWidget(self.coord_status)
@@ -342,9 +452,8 @@ class WordleGUI(QWidget):
         lbl3.setFont(QFont(FONT, 10, QFont.Bold))
         lbl3.setStyleSheet(f"color: {C['text_sub']};")
         root.addWidget(lbl3)
-        self.constraints_box = QTextEdit()
-        self.constraints_box.setReadOnly(True)
-        self.constraints_box.setMaximumHeight(100)
+        root.addSpacing(4)
+        self.constraints_box = ConstraintsPanel()
         root.addWidget(self.constraints_box)
 
         self.setLayout(root)
@@ -437,13 +546,26 @@ class WordleGUI(QWidget):
             self.status_label.setText("Analysis failed")
 
     def prompt_for_words(self, completed_rows, game_state):
+        screenshot = self.solver.take_screenshot()
         for row_num in completed_rows:
-            color_str = self.color_row_to_emoji(game_state[row_num])
-            text, ok = QInputDialog.getText(
-                self, f'Row {row_num}',
-                f'{color_str}\n\nWhat word did you play in row {row_num}?')
-            word = (text or "").upper().strip()
-            if ok and len(word) == 5:
+            # 1. Try OCR from the grid
+            word = self.solver.read_row_word(screenshot, self.solver.grid_region, row_num)
+
+            # 2. Fall back to key logger
+            if not word:
+                logged_words = self.solver.key_logger.words_played
+                if row_num < len(logged_words):
+                    word = logged_words[row_num]
+
+            # 3. Fall back to manual input
+            if not word:
+                color_str = self.color_row_to_emoji(game_state[row_num])
+                text, ok = QInputDialog.getText(
+                    self, f'Row {row_num}',
+                    f'{color_str}\n\nWhat word did you play in row {row_num}?')
+                word = (text or "").upper().strip() or None
+
+            if word and len(word) == 5:
                 self.solver.update_constraints(word, game_state[row_num])
 
         possible = self.solver.get_possible_words()
@@ -475,10 +597,19 @@ class WordleGUI(QWidget):
             screenshot = self.solver.take_screenshot()
             game_state = self.solver.read_game_state(screenshot, self.solver.grid_region)
             self.display_game_state(game_state)
+
             if self.solver.check_if_won(game_state):
                 self.next_word_label.setText("SOLVED")
                 self.next_word_label.setStyleSheet(f"color: {C['green']}; letter-spacing: 10px;")
                 self.stop_monitoring()
+                return
+
+            completed_rows = self.solver.get_completed_rows(game_state)
+            new_rows = [r for r in completed_rows if r not in self.processed_rows]
+            if new_rows:
+                self.prompt_for_words(new_rows, game_state)
+                self.processed_rows.update(new_rows)
+
         except Exception as e:
             self.status_label.setText(f"Update error: {str(e)[:40]}")
 
@@ -496,18 +627,18 @@ class WordleGUI(QWidget):
             words_text += f"\n... +{len(possible_words) - 50} more"
         self.possible_words_box.setPlainText(words_text)
 
-        c = self.solver.current_constraints
-        constraints_text = (
-            f"Green:   {c['green']}\n"
-            f"Yellow:  {list(c['yellow'])}\n"
-            f"Gray:    {list(c['gray'])}")
-        self.constraints_box.setPlainText(constraints_text)
+        self.constraints_box.update_constraints(self.solver.current_constraints)
+
+    def closeEvent(self, event):
+        self.solver.key_logger.stop_monitoring()
+        event.accept()
 
     def clear_history(self):
         self.solver.current_constraints = {
             'green': {}, 'yellow': set(), 'gray': set(), 'yellow_positions': {}
         }
         self.processed_rows.clear()
+        self.solver.key_logger.clear_words()
         self.next_word_label.setText("---")
         self.next_word_label.setStyleSheet(f"color: {C['text_sub']}; letter-spacing: 10px;")
         self.game_state_box.clear()

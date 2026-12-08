@@ -2,6 +2,7 @@ import pyautogui
 import cv2
 import numpy as np
 from PIL import Image
+import pytesseract
 import requests
 from collections import Counter
 import time
@@ -20,14 +21,12 @@ class WordleKeyLogger:
         self.monitoring = True
         self.listener = keyboard.Listener(on_press=self.on_key_press)
         self.listener.start()
-        print("Keyboard monitoring started. Type your Wordle words and press Enter.")
 
     def stop_monitoring(self):
         """Stop keyboard monitoring"""
         self.monitoring = False
         if self.listener:
             self.listener.stop()
-        print("Keyboard monitoring stopped.")
 
     def on_key_press(self, key):
         """Handle key press events"""
@@ -39,22 +38,17 @@ class WordleKeyLogger:
             if hasattr(key, 'char') and key.char and key.char.isalpha():
                 if len(self.current_word) < 5:
                     self.current_word += key.char.upper()
-                    print(f"Current word: {self.current_word}")
 
             # Handle backspace
             elif key == keyboard.Key.backspace:
                 if self.current_word:
                     self.current_word = self.current_word[:-1]
-                    print(f"Current word: {self.current_word}")
 
             # Handle enter
             elif key == keyboard.Key.enter:
                 if len(self.current_word) == 5:
                     self.words_played.append(self.current_word)
-                    print(f"Word completed: {self.current_word}")
                     self.current_word = ""
-                elif self.current_word:
-                    print(f"Word too short: {self.current_word} (need 5 letters)")
 
         except AttributeError:
             # Special keys without char attribute
@@ -236,6 +230,43 @@ class WordleSolver:
 
         return game_state
 
+    def read_row_word(self, screenshot, grid_region, row_num):
+        """Read the 5-letter word from a completed row using OCR."""
+        grid = screenshot[grid_region['top']:grid_region['top']+grid_region['height'],
+                         grid_region['left']:grid_region['left']+grid_region['width']]
+
+        rows, cols = 6, 5
+        tile_height = grid_region['height'] // rows
+        tile_width = grid_region['width'] // cols
+
+        word = ""
+        for col in range(cols):
+            y1 = row_num * tile_height
+            y2 = (row_num + 1) * tile_height
+            x1 = col * tile_width
+            x2 = (col + 1) * tile_width
+
+            tile = grid[y1:y2, x1:x2]
+
+            # Crop a small border to remove tile edges
+            margin = max(4, tile.shape[0] // 8)
+            tile = tile[margin:-margin, margin:-margin]
+
+            # Convert to grayscale and threshold — letter is bright on dark/colored bg
+            gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
+            _, thresh = cv2.threshold(gray, 100, 255, cv2.THRESH_BINARY)
+
+            # Scale up for better OCR accuracy
+            scale = 4
+            big = cv2.resize(thresh, (thresh.shape[1] * scale, thresh.shape[0] * scale),
+                             interpolation=cv2.INTER_NEAREST)
+
+            pil_img = Image.fromarray(big)
+            config = "--psm 10 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            char = pytesseract.image_to_string(pil_img, config=config).strip().upper()
+            word += char[0] if char else "?"
+
+        return word if len(word) == 5 and "?" not in word else None
 
     def update_constraints(self, word, colors):
         """Update word constraints based on feedback - simplified fix"""

@@ -11,3 +11,5 @@ __pycache__/
 # Wordle Solver previews (red border screenshots)
 grid_preview*.png
 grid_preview_gui_*.png
+database
+db.sh
