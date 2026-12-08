@@ -606,22 +606,46 @@ class WordleGUI(QWidget):
 
     def prompt_for_words(self, completed_rows, game_state):
         screenshot = self.solver.take_screenshot()
+        valid = set(self.solver.possible_words)
+
+        # The key logger only knows words typed since the app started, so if
+        # the game was already in progress its first word isn't row 0. Words
+        # typed most recently belong to the most recently completed rows, so
+        # line them up from the end.
+        all_completed = self.solver.get_completed_rows(game_state)
+        logged = [w for w in self.solver.key_logger.words_played if w in valid]
+        logged = logged[-len(all_completed):] if all_completed else []
+        offset = len(all_completed) - len(logged)
+        logged_by_row = {all_completed[offset + i]: w for i, w in enumerate(logged)}
+
         for row_num in completed_rows:
-            # 1. Try OCR from the grid
-            word = self.solver.read_row_word(screenshot, self.solver.grid_region, row_num)
+
+            # 1. Try OCR from the grid (rejected unless it's a real word,
+            #    so a misread letter can't silently corrupt the constraints)
+            try:
+                word = self.solver.read_row_word(screenshot, self.solver.grid_region, row_num)
+            except Exception:
+                word = None  # e.g. Tesseract not installed
+            if word not in valid:
+                word = None
 
             # 2. Fall back to key logger
             if not word:
-                logged_words = self.solver.key_logger.words_played
-                if row_num < len(logged_words):
-                    word = logged_words[row_num]
+                word = logged_by_row.get(row_num)
 
             # 3. Fall back to manual input
             if not word:
                 color_str = self.color_row_to_emoji(game_state[row_num])
+                # Pause the key logger so typing in this dialog isn't
+                # recorded as a word played in the game
+                logger = self.solver.key_logger
+                was_monitoring = logger.monitoring
+                logger.monitoring = False
                 text, ok = QInputDialog.getText(
-                    self, f'Row {row_num}',
-                    f'{color_str}\n\nWhat word did you play in row {row_num}?')
+                    self, f'Row {row_num + 1}',
+                    f'{color_str}\n\nWhat word did you play in row {row_num + 1}?')
+                logger.current_word = ""
+                logger.monitoring = was_monitoring
                 word = (text or "").upper().strip() or None
 
             if word and len(word) == 5:
@@ -692,9 +716,7 @@ class WordleGUI(QWidget):
         event.accept()
 
     def clear_history(self):
-        self.solver.current_constraints = {
-            'green': {}, 'yellow': set(), 'gray': set(), 'yellow_positions': {}
-        }
+        self.solver.reset_constraints()
         self.processed_rows.clear()
         self.row_words.clear()
         self.solver.key_logger.clear_words()
